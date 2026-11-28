@@ -405,14 +405,13 @@
 .player-card {
     padding: 0.45rem 0.7rem 0.38rem 0.7rem;
     border-radius: 0.85rem;
-    background: rgba(15, 23, 42, 0.85);
+    background: rgba(15, 23, 42, 0.92);
     border: 1.5px solid rgba(51, 65, 85, 0.75);
     display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 0.3rem;
-    transition: all 0.25s ease;
-    backdrop-filter: blur(10px);
+    transition: transform 0.2s ease, border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .player-card-main {
@@ -434,14 +433,13 @@
 .player-energy-icon {
     font-size: 0.65rem;
     color: #38bdf8;
-    filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.8));
     animation: energyIconPulse 2.4s infinite ease-in-out;
     flex-shrink: 0;
 }
 
 @keyframes energyIconPulse {
     0%, 100% { opacity: 0.85; transform: scale(1); }
-    50% { opacity: 1; transform: scale(1.18); filter: drop-shadow(0 0 6px #38bdf8); }
+    50% { opacity: 1; transform: scale(1.16); }
 }
 
 .player-energy-track {
@@ -650,8 +648,7 @@
     max-width: min(96vw, 620px);
     margin: 0.4rem auto 0 auto;
     padding: 0.55rem 0.85rem;
-    background: rgba(15, 23, 42, 0.94);
-    backdrop-filter: blur(14px);
+    background: rgba(15, 23, 42, 0.96);
     border: 1.5px solid rgba(56, 189, 248, 0.35);
     border-radius: 1rem;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.65), 0 0 20px rgba(56, 189, 248, 0.15);

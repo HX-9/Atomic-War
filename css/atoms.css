@@ -42,7 +42,7 @@
     height: 4.5px;
     border-radius: 50%;
     background: #ffffff;
-    box-shadow: 0 0 6px var(--atom-color, #10b981), 0 0 10px #ffffff;
+    box-shadow: 0 0 5px var(--atom-color, #10b981);
     transform: translateX(-50%);
 }
 
@@ -161,24 +161,14 @@
     100% { opacity: 1; }
 }
 
-/* المقذوفات الذرية الطائرة */
+/* المقذوفات الذرية الطائرة (تسريع GPU بدون فلتر blur مكلف لكل مقذوف) */
 .flying-atom {
     position: absolute;
     border-radius: 50%;
     pointer-events: none;
     z-index: 60;
-    background: radial-gradient(circle at 30% 30%, #ffffff 0%, var(--atom-color) 50%, var(--atom-dark) 95%);
-    box-shadow: 0 0 16px var(--atom-color), 0 0 30px var(--atom-color), inset 0 0 6px #ffffff;
+    background: radial-gradient(circle at 30% 30%, #ffffff 0%, var(--atom-color) 52%, var(--atom-dark) 95%);
+    box-shadow: 0 0 14px var(--atom-color), inset 0 0 5px #ffffff;
+    will-change: transform, opacity;
     transition: transform var(--fly-duration, 220ms) cubic-bezier(0.2, 0.85, 0.3, 1), opacity var(--fly-duration, 220ms) cubic-bezier(0.2, 0.85, 0.3, 1);
-}
-
-.flying-atom::after {
-    content: '';
-    position: absolute;
-    inset: -3px;
-    border-radius: 50%;
-    background: var(--atom-color);
-    filter: blur(4px);
-    opacity: 0.8;
-    z-index: -1;
 }

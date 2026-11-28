@@ -4,12 +4,29 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>الحرب الذرية (Atomic War) - الإصدار 0.1 بيتا</title>
-    <!-- Google Fonts: Cairo -->
-    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+    <!-- Preconnect لتحميل أسرع على جميع الاتصالات -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdnjs.cloudflare.com" crossorigin>
+    <!-- Google Fonts: Cairo (الأوزان الأساسية فقط لتقليل حجم التحميل) -->
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;900&display=swap" rel="stylesheet">
     <!-- Font Awesome Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <!-- Main Stylesheet -->
-    <link rel="stylesheet" href="Style.css?v=4.1">
+    <!-- تحميل متوازٍ مباشر لملفات الأنماط بدلاً من سلسلة @import البطيئة -->
+    <link rel="stylesheet" href="css/variables.css?v=4.2">
+    <link rel="stylesheet" href="css/layout.css?v=4.2">
+    <link rel="stylesheet" href="css/welcome.css?v=4.2">
+    <link rel="stylesheet" href="css/sidebar.css?v=4.2">
+    <link rel="stylesheet" href="css/board.css?v=4.2">
+    <link rel="stylesheet" href="css/atoms.css?v=4.2">
+    <link rel="stylesheet" href="css/shield.css?v=4.2">
+    <link rel="stylesheet" href="css/modals.css?v=4.2">
+    <link rel="stylesheet" href="css/online.css?v=4.2">
+    <link rel="stylesheet" href="css/themesAndDossier.css?v=4.2">
+    <link rel="stylesheet" href="modes/normal/normalMode.css?v=4.2">
+    <link rel="stylesheet" href="modes/atomic-cards/cardsDock.css?v=4.2">
+    <link rel="stylesheet" href="modes/mode-2/mode2.css?v=4.2">
+    <link rel="stylesheet" href="modes/mode-3/mode3.css?v=4.2">
 </head>
 <body class="app-body">
 
@@ -54,6 +71,9 @@
                     </button>
                     <button type="button" id="btnWelcomeHaptic" title="كتم/تشغيل الاهتزاز اللمسي" class="action-btn action-btn--icon-only">
                         <i id="welcomeHapticIcon" class="fa-solid fa-mobile-screen icon-emerald"></i>
+                    </button>
+                    <button type="button" id="btnWelcomeLiteMode" title="الوضع الخفيف (توفير الأداء لجميع الأجهزة)" class="action-btn action-btn--icon-only">
+                        <i id="welcomeLiteIcon" class="fa-solid fa-feather-pointed icon-sky"></i>
                     </button>
                     <button type="button" id="btnWelcomeSettingsModal" title="مركز الضبط السريع" class="action-btn action-btn--icon-only">
                         <i class="fa-solid fa-sliders icon-purple"></i>
@@ -659,6 +679,10 @@
                         <i class="fa-solid fa-id-card-clip icon-sky"></i>
                         <span>ملف القائد والأنواط</span>
                     </button>
+                    <button type="button" id="btnBattleLiteMode" class="quick-tool-tile">
+                        <i id="battleLiteIcon" class="fa-solid fa-feather-pointed icon-sky"></i>
+                        <span>الوضع الخفيف ⚡</span>
+                    </button>
                 </div>
             </div>
 
@@ -696,6 +720,20 @@
                     <label class="player-ai-toggle" style="cursor: pointer; margin: 0;">
                         <input type="checkbox" id="checkHapticSetting" checked style="width: 17px; height: 17px; accent-color: #38bdf8; cursor: pointer;">
                         <span id="hapticSettingLabel" style="font-size: 0.82rem; font-weight: 700; color: #38bdf8; margin-right: 0.35rem;">مفعّل</span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="settings-group">
+                <label class="settings-label">وضع الأداء الخفيف (موصى به للأجهزة الضعيفة):</label>
+                <div class="haptic-toggle-box">
+                    <div style="display: flex; align-items: center; gap: 0.5rem;">
+                        <i class="fa-solid fa-feather-pointed icon-emerald"></i>
+                        <span style="font-size: 0.82rem; color: #cbd5e1;">تقليل المؤثرات والظلال لتسريع اللعبة وتوفير البطارية</span>
+                    </div>
+                    <label class="player-ai-toggle" style="cursor: pointer; margin: 0;">
+                        <input type="checkbox" id="checkLiteModeSetting" style="width: 17px; height: 17px; accent-color: #10b981; cursor: pointer;">
+                        <span id="liteModeSettingLabel" style="font-size: 0.82rem; font-weight: 700; color: #94a3b8; margin-right: 0.35rem;">معطّل (رسوم كاملة)</span>
                     </label>
                 </div>
             </div>
@@ -908,14 +946,8 @@
                             <button type="button" data-size="5" class="option-btn online-size-option">
                                 5 × 5 <span class="option-btn-subtext">تكتيكي سريع</span>
                             </button>
-                            <button type="button" data-size="6" class="option-btn online-size-option">
-                                6 × 6 <span class="option-btn-subtext">اشتباك مركز</span>
-                            </button>
                             <button type="button" data-size="7" class="option-btn online-size-option option-btn--active-purple">
                                 7 × 7 <span class="option-btn-subtext">المفاعل القياسي</span>
-                            </button>
-                            <button type="button" data-size="8" class="option-btn online-size-option">
-                                8 × 8 <span class="option-btn-subtext">رقعة واسعة</span>
                             </button>
                             <button type="button" data-size="9" class="option-btn online-size-option">
                                 9 × 9 <span class="option-btn-subtext">معركة ملحمية</span>
@@ -1017,8 +1049,8 @@
     </div>
 
     <!-- ================= 05. ملفات الجافا سكريبت المعمارية المقسمة ================= -->
-    <!-- 0. مكتبة PeerJS للعب الجماعي المباشر P2P WebRTC -->
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+    <!-- 0. مكتبة PeerJS للعب الجماعي المباشر P2P WebRTC (تحميل غير حاجز لتشغيل فوري دون انتظار الإنترنت) -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js" async></script>
     <script src="js/network/peerMultiplayer.js"></script>
 
     <!-- 1. محاكي الصوتيات -->

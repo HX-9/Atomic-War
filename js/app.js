@@ -29,6 +29,8 @@ class AtomicWarsUIController {
         this.isAnimating = false;
         this.aiTimer = null;
         this.cellElements = [];
+        this.cellRefs = [];
+        this.onlinePlayersSetup = null;
 
         // إعدادات شبكة اللعب الجماعي أونلاين (P2P PeerJS)
         this.network = (typeof AtomicPeerNetwork !== 'undefined') ? new AtomicPeerNetwork() : null;
@@ -42,6 +44,9 @@ class AtomicWarsUIController {
         this.chatUnreadCount = 0;
         this.isChatMinimized = false;
 
+        // وضع الأداء الخفيف للأجهزة الضعيفة والمتوسطة
+        this.liteMode = this.detectInitialLiteMode();
+
         // مدراء الميزات التكتيكية (ملف القائد والأنواط، الاهتزاز اللمسي، الثيمات المتقدمة)
         this.haptic = (typeof HapticFeedbackManager !== 'undefined') ? new HapticFeedbackManager() : null;
         this.themeMgr = (typeof ThemeManager !== 'undefined') ? new ThemeManager() : null;
@@ -51,6 +56,7 @@ class AtomicWarsUIController {
         this.hazardCell = null;
 
         this.cacheDOM();
+        this.applyLiteMode(this.liteMode, false);
         this.setupNetworkCallbacks();
         this.bindEvents();
         this.renderWelcomePreview();
@@ -177,6 +183,14 @@ class AtomicWarsUIController {
         this.battleHapticIcon = document.getElementById('battleHapticIcon');
         this.checkHapticSetting = document.getElementById('checkHapticSetting');
         this.hapticSettingLabel = document.getElementById('hapticSettingLabel');
+
+        // عناصر الوضع الخفيف (توفير الأداء والبطارية)
+        this.btnWelcomeLiteMode = document.getElementById('btnWelcomeLiteMode');
+        this.welcomeLiteIcon = document.getElementById('welcomeLiteIcon');
+        this.btnBattleLiteMode = document.getElementById('btnBattleLiteMode');
+        this.battleLiteIcon = document.getElementById('battleLiteIcon');
+        this.checkLiteModeSetting = document.getElementById('checkLiteModeSetting');
+        this.liteModeSettingLabel = document.getElementById('liteModeSettingLabel');
 
         // عناصر مؤقت الصاعقة الذرية (Blitz)
         this.blitzTimerBadge = document.getElementById('blitzTimerBadge');
@@ -318,7 +332,7 @@ class AtomicWarsUIController {
             this.btnHostCreateRoom.addEventListener('click', () => {
                 const name = this.getPersistentPlayerName();
                 if (this.network) {
-                    this.network.createRoom(name, this.onlineSelectedMode, 4, this.onlineSelectedGridSize);
+                    this.network.createRoom(name, this.onlineSelectedMode, 4, this.onlineSelectedGridSize, 'standard');
                 }
             });
         }
@@ -501,7 +515,21 @@ class AtomicWarsUIController {
             });
         }
 
+        // أزرار الوضع الخفيف (توفير الأداء لجميع الأجهزة)
+        const toggleLiteHandler = () => {
+            const newState = this.toggleLiteMode();
+            this.showWelcomeToast(newState ? 'تم تفعيل الوضع الخفيف ⚡ (أداء أسرع لجميع الأجهزة)' : 'تم العودة للوضع الرسومي الكامل ✨');
+        };
+        if (this.btnWelcomeLiteMode) this.btnWelcomeLiteMode.addEventListener('click', toggleLiteHandler);
+        if (this.btnBattleLiteMode) this.btnBattleLiteMode.addEventListener('click', toggleLiteHandler);
+        if (this.checkLiteModeSetting) {
+            this.checkLiteModeSetting.addEventListener('change', () => {
+                this.toggleLiteMode(this.checkLiteModeSetting.checked);
+            });
+        }
+
         this.syncHapticUI();
+        this.syncLiteModeUI();
         this.syncThemeOptions();
         const btnMode2 = document.getElementById('btnMode2');
         if (btnMode2) {
@@ -545,9 +573,6 @@ class AtomicWarsUIController {
         const btnBackToWelcome = document.getElementById('btnBackToWelcome');
         if (btnBackToWelcome) {
             btnBackToWelcome.addEventListener('click', () => {
-                if (this.isOnlineMatch && this.network) {
-                    this.network.leaveRoom();
-                }
                 this.showWelcomeScreen();
             });
         }
@@ -555,9 +580,6 @@ class AtomicWarsUIController {
         const btnBackFromWin = document.getElementById('btnBackToWelcomeFromWin');
         if (btnBackFromWin) {
             btnBackFromWin.addEventListener('click', () => {
-                if (this.isOnlineMatch && this.network) {
-                    this.network.leaveRoom();
-                }
                 this.showWelcomeScreen();
             });
         }
@@ -927,6 +949,7 @@ class AtomicWarsUIController {
             if (this.network) this.network.leaveRoom();
             this.isOnlineMatch = false;
         }
+        this.onlinePlayersSetup = null;
         this.isSpectator = false;
         this.remoteMoveQueue = [];
         this.isProcessingRemoteMove = false;
@@ -1005,7 +1028,10 @@ class AtomicWarsUIController {
         this.hazardCell = null;
 
         const size = this.config.gridSize;
-        const activePlayers = this.config.playersSetup.slice(0, this.config.playerCount).map(setup => {
+        const sourceSetup = (this.isOnlineMatch && this.onlinePlayersSetup)
+            ? this.onlinePlayersSetup
+            : this.config.playersSetup.slice(0, this.config.playerCount);
+        const activePlayers = sourceSetup.map(setup => {
             const palette = ISOTOPE_PALETTES[setup.paletteIndex] || ISOTOPE_PALETTES[0];
             return {
                 name: setup.name,
@@ -1043,14 +1069,17 @@ class AtomicWarsUIController {
     }
 
     /**
-     * بناء غرف المفاعل في شجرة الـ DOM
+     * بناء غرف المفاعل في شجرة الـ DOM مع تخزين مراجع العناصر لتجنب عمليات البحث المتكررة
      */
     buildGridDOM() {
         this.boardEl.innerHTML = '';
         this.cellElements = [];
+        this.cellRefs = [];
+        const frag = document.createDocumentFragment();
 
         for (let r = 0; r < this.engine.rows; r++) {
             const rowEls = [];
+            const rowRefs = [];
             for (let c = 0; c < this.engine.cols; c++) {
                 const cellData = this.engine.board[r][c];
                 const cellDiv = document.createElement('div');
@@ -1075,11 +1104,25 @@ class AtomicWarsUIController {
                 `;
 
                 cellDiv.addEventListener('click', () => this.onCellClicked(r, c));
-                this.boardEl.appendChild(cellDiv);
+                frag.appendChild(cellDiv);
                 rowEls.push(cellDiv);
+                rowRefs.push({
+                    cellEl: cellDiv,
+                    clusterEl: cellDiv.querySelector('.atom-cluster'),
+                    badgeEl: cellDiv.querySelector('.cell-badge'),
+                    slotEls: Array.from(cellDiv.querySelectorAll('.capacity-slot')),
+                    shieldBadgeEl: cellDiv.querySelector('.shield-badge'),
+                    rodBadgeEl: cellDiv.querySelector('.cell-control-rod-badge'),
+                    citadelBadgeEl: cellDiv.querySelector('.cell-citadel-badge'),
+                    meltdownBadgeEl: cellDiv.querySelector('.cell-meltdown-badge'),
+                    lastClusterKey: ''
+                });
             }
             this.cellElements.push(rowEls);
+            this.cellRefs.push(rowRefs);
         }
+
+        this.boardEl.appendChild(frag);
     }
 
     async onCellClicked(r, c) {
@@ -1325,7 +1368,7 @@ class AtomicWarsUIController {
             let totalFissions = 0;
             for (let i = 0; i < result.waves.length; i++) {
                 const wave = result.waves[i];
-                totalFissions += (wave.explodedCells ? wave.explodedCells.length : 1);
+                totalFissions += (wave.explosions ? wave.explosions.length : 1);
                 this.setWaveStatus(`انشطار متسلسل • موجة ${wave.waveIndex}`, 'amber');
                 this.updateGeigerMeter(Math.min(wave.waveIndex * 18, 100));
                 this.sound.playFissionWave(wave.waveIndex);
@@ -1336,7 +1379,7 @@ class AtomicWarsUIController {
             }
             if (this.haptic) this.haptic.onChainReaction(totalFissions);
             if (this.dossier) this.dossier.recordChainReaction(totalFissions);
-            if (totalFissions >= 3 && this.boardWrapperEl) {
+            if (!this.liteMode && totalFissions >= 3 && this.boardWrapperEl) {
                 this.boardWrapperEl.classList.add('screen-shake-effect');
                 setTimeout(() => {
                     if (this.boardWrapperEl) this.boardWrapperEl.classList.remove('screen-shake-effect');
@@ -1441,7 +1484,7 @@ class AtomicWarsUIController {
     }
 
     /**
-     * توليد شظايا طاقة نووية متطايرة بنفس لون ذرة اللاعب
+     * توليد شظايا طاقة نووية متطايرة بنفس لون ذرة اللاعب (بإدراج دفعي سريع)
      */
     spawnShieldCollapseParticles(parentCellEl, player) {
         const rect = parentCellEl.getBoundingClientRect();
@@ -1449,7 +1492,10 @@ class AtomicWarsUIController {
         const centerX = (rect.left - boardRect.left) + rect.width / 2;
         const centerY = (rect.top - boardRect.top) + rect.height / 2;
 
-        const particleCount = 14;
+        const particleCount = this.liteMode ? 6 : 12;
+        const frag = document.createDocumentFragment();
+        const particles = [];
+
         for (let i = 0; i < particleCount; i++) {
             const p = document.createElement('div');
             p.className = 'shield-collapse-particle';
@@ -1466,13 +1512,20 @@ class AtomicWarsUIController {
             p.style.setProperty('--dx', `${dx}px`);
             p.style.setProperty('--dy', `${dy}px`);
 
-            this.boardEl.appendChild(p);
-            setTimeout(() => p.remove(), 550);
+            frag.appendChild(p);
+            particles.push(p);
         }
+
+        this.boardEl.appendChild(frag);
+        setTimeout(() => {
+            for (let i = 0; i < particles.length; i++) {
+                particles[i].remove();
+            }
+        }, 550);
     }
 
     /**
-     * تحريك الجسيمات الذرية المقذوفة نحو الغرف المجاورة بتمهل وتنسيق تكتيكي
+     * تحريك الجسيمات الذرية المقذوفة نحو الغرف المجاورة بدون Layout Thrashing
      */
     animateExplosionWave(wave, playerObj) {
         return new Promise(resolve => {
@@ -1484,30 +1537,69 @@ class AtomicWarsUIController {
                 const baseDuration = this.config.waveSpeedMs;
                 pacedDuration = Math.min(380, Math.max(baseDuration, baseDuration + (wave.waveIndex * 15)));
             }
-            const flyingEls = [];
 
-            // 1. وميض ما قبل الانشطار (Pre-detonation white-hot pulse)
+            // المرحلة 1: قراءة جميع الأبعاد الهندسية دفعة واحدة قبل أي تعديل على الـ DOM
+            const boardRect = this.boardEl.getBoundingClientRect();
+            const rectCache = new Map();
+            const getCachedRect = (r, c) => {
+                const key = r * this.engine.cols + c;
+                let cached = rectCache.get(key);
+                if (!cached && this.cellElements[r] && this.cellElements[r][c]) {
+                    cached = this.cellElements[r][c].getBoundingClientRect();
+                    rectCache.set(key, cached);
+                }
+                return cached;
+            };
+
+            for (const t of wave.transfers) {
+                getCachedRect(t.fromRow, t.fromCol);
+                if (!t.isVoid && this.cellElements[t.toRow] && this.cellElements[t.toRow][t.toCol]) {
+                    getCachedRect(t.toRow, t.toCol);
+                }
+            }
+
+            // المرحلة 2: تطبيق وميض الانشطار وموجات الصدمة
+            const maxShockwaves = this.liteMode ? 5 : 16;
+            let shockwaveCount = 0;
+            const shockwavesToClean = [];
+
             for (const exp of wave.explosions) {
+                const ref = this.cellRefs[exp.row] && this.cellRefs[exp.row][exp.col];
                 const cellEl = this.cellElements[exp.row][exp.col];
                 cellEl.style.setProperty('--explode-color', playerObj.color);
                 cellEl.classList.add('cell-about-to-fission', 'cell-exploding');
 
-                const shockwave = document.createElement('div');
-                shockwave.className = 'nuclear-shockwave';
-                shockwave.style.setProperty('--explode-color', playerObj.color);
-                cellEl.appendChild(shockwave);
-                setTimeout(() => shockwave.remove(), 400);
+                if (shockwaveCount < maxShockwaves) {
+                    shockwaveCount++;
+                    const shockwave = document.createElement('div');
+                    shockwave.className = 'nuclear-shockwave';
+                    shockwave.style.setProperty('--explode-color', playerObj.color);
+                    cellEl.appendChild(shockwave);
+                    shockwavesToClean.push(shockwave);
+                }
 
-                const cluster = cellEl.querySelector('.atom-cluster');
+                const cluster = ref ? ref.clusterEl : cellEl.querySelector('.atom-cluster');
                 if (cluster) cluster.innerHTML = '';
+                if (ref) ref.lastClusterKey = '';
             }
 
-            const boardRect = this.boardEl.getBoundingClientRect();
+            if (shockwavesToClean.length > 0) {
+                setTimeout(() => {
+                    for (let i = 0; i < shockwavesToClean.length; i++) {
+                        shockwavesToClean[i].remove();
+                    }
+                }, 400);
+            }
 
-            // 2. تتبع المقذوفات الناتجة عن الانشطار
+            // المرحلة 3: إنشاء جميع المقذوفات الطائرة داخل DocumentFragment وإدراجها دفعة واحدة
+            const flyingEls = [];
+            const flyersFrag = document.createDocumentFragment();
+            const maxFlyers = this.liteMode ? 28 : 80;
+
             for (const t of wave.transfers) {
-                const fromCell = this.cellElements[t.fromRow][t.fromCol];
-                const fromRect = fromCell.getBoundingClientRect();
+                const fromRect = getCachedRect(t.fromRow, t.fromCol);
+                if (!fromRect) continue;
+
                 const atomSize = Math.max(16, fromRect.width * 0.38);
                 const startX = (fromRect.left - boardRect.left) + (fromRect.width / 2) - (atomSize / 2);
                 const startY = (fromRect.top - boardRect.top) + (fromRect.height / 2) - (atomSize / 2);
@@ -1517,40 +1609,38 @@ class AtomicWarsUIController {
                 let toCell = null;
 
                 if (t.isVoid && t.outDir) {
-                    // مقذوف ضائع في الحافة: يقذف خارج الرقعة ويتلاشى
                     deltaX = t.outDir.dc * fromRect.width * 1.15;
                     deltaY = t.outDir.dr * fromRect.height * 1.15;
                 } else if (this.cellElements[t.toRow] && this.cellElements[t.toRow][t.toCol]) {
                     toCell = this.cellElements[t.toRow][t.toCol];
-                    const toRect = toCell.getBoundingClientRect();
+                    const toRect = getCachedRect(t.toRow, t.toCol);
+                    if (!toRect) continue;
                     deltaX = (toRect.left - fromRect.left);
                     deltaY = (toRect.top - fromRect.top);
                 } else {
                     continue;
                 }
 
-                const flyer = document.createElement('div');
-                flyer.className = 'flying-atom';
-                flyer.style.width = `${atomSize}px`;
-                flyer.style.height = `${atomSize}px`;
-                flyer.style.left = `${startX}px`;
-                flyer.style.top = `${startY}px`;
-                flyer.style.setProperty('--atom-color', playerObj.color);
-                flyer.style.setProperty('--atom-dark', playerObj.darkColor);
+                if (flyingEls.length < maxFlyers) {
+                    const flyer = document.createElement('div');
+                    flyer.className = 'flying-atom';
+                    flyer.style.width = `${atomSize}px`;
+                    flyer.style.height = `${atomSize}px`;
+                    flyer.style.left = `${startX}px`;
+                    flyer.style.top = `${startY}px`;
+                    flyer.style.setProperty('--atom-color', playerObj.color);
+                    flyer.style.setProperty('--atom-dark', playerObj.darkColor);
 
-                this.boardEl.appendChild(flyer);
-                void flyer.offsetWidth;
-
-                flyingEls.push({ el: flyer, deltaX, deltaY, isVoid: !!t.isVoid });
+                    flyersFrag.appendChild(flyer);
+                    flyingEls.push({ el: flyer, deltaX, deltaY, isVoid: !!t.isVoid });
+                }
 
                 // التحقق من استجابات الاصطدام الدفاعية التكتيكية:
                 if (t.isVoid || !toCell) {
-                    // لا تفاعل اصطدام مع الغرف للجسيمات الضائعة في الفضاء
                     continue;
                 }
 
                 if (t.absorbedByControlRod) {
-                    // امتصاص الدرع النووي الواقي
                     setTimeout(() => {
                         toCell.classList.add('control-rod-absorb-flash');
                         this.sound.playControlRodAbsorb();
@@ -1558,7 +1648,6 @@ class AtomicWarsUIController {
                         setTimeout(() => toCell.classList.remove('control-rod-absorb-flash'), 450);
                     }, pacedDuration * 0.85);
                 } else if (t.coreResisted) {
-                    // صمود النواة الثلاثية وامتصاص المقذوف والتحول إلى ذرة أحادية (3 ➔ 1)
                     setTimeout(() => {
                         toCell.classList.add('cell-core-resisted');
                         this.sound.playCoreResist();
@@ -1566,7 +1655,6 @@ class AtomicWarsUIController {
                         setTimeout(() => toCell.classList.remove('cell-core-resisted'), 450);
                     }, pacedDuration * 0.85);
                 } else {
-                    // ارتداد درع البداية الواقي
                     const isDeflected = this.engine.isInsideOpponentShieldZone(t.toRow, t.toCol, playerObj.id) ||
                         (this.engine.board[t.toRow][t.toCol].hasShield && this.engine.board[t.toRow][t.toCol].owner !== null && this.engine.board[t.toRow][t.toCol].owner !== playerObj.id);
                     
@@ -1580,21 +1668,30 @@ class AtomicWarsUIController {
                 }
             }
 
-            requestAnimationFrame(() => {
-                for (const item of flyingEls) {
-                    item.el.style.transform = `translate(${item.deltaX}px, ${item.deltaY}px)${item.isVoid ? ' scale(0.35)' : ''}`;
-                    if (item.isVoid) {
-                        item.el.style.opacity = '0';
-                    }
-                }
-            });
+            if (flyingEls.length > 0) {
+                this.boardEl.appendChild(flyersFrag);
+                // إطاران متتاليان لتشغيل انتقال GPU بسلاسة دون فرض Reflow متكرر
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(() => {
+                        for (let i = 0; i < flyingEls.length; i++) {
+                            const item = flyingEls[i];
+                            item.el.style.transform = `translate3d(${item.deltaX}px, ${item.deltaY}px, 0)${item.isVoid ? ' scale(0.35)' : ''}`;
+                            if (item.isVoid) {
+                                item.el.style.opacity = '0';
+                            }
+                        }
+                    });
+                });
+            }
 
             setTimeout(() => {
-                for (const item of flyingEls) {
-                    item.el.remove();
+                for (let i = 0; i < flyingEls.length; i++) {
+                    flyingEls[i].el.remove();
                 }
                 for (const exp of wave.explosions) {
-                    this.cellElements[exp.row][exp.col].classList.remove('cell-exploding', 'cell-about-to-fission');
+                    if (this.cellElements[exp.row] && this.cellElements[exp.row][exp.col]) {
+                        this.cellElements[exp.row][exp.col].classList.remove('cell-exploding', 'cell-about-to-fission');
+                    }
                 }
                 resolve();
             }, pacedDuration);
@@ -1602,34 +1699,29 @@ class AtomicWarsUIController {
     }
 
     /**
-     * تحديث رسم خلايا المفاعل في الـ DOM
+     * تحديث رسم خلايا المفاعل في الـ DOM بأسلوب تفاضلي خفيف (دون إعادة بناء الخلايا غير المتغيرة)
      */
     renderBoardState(boardMatrix) {
-        if (!boardMatrix || !this.cellElements || !this.cellElements.length || !this.cellElements[0] || !this.cellElements[0].length) {
+        if (!boardMatrix || !this.cellRefs || !this.cellRefs.length || !this.cellRefs[0] || !this.cellRefs[0].length) {
             return;
         }
         const currentPlayerId = this.engine.currentPlayerIndex;
         const currentPlayer = this.engine.players[currentPlayerId];
+        const atomsForCheck = (this.selectedAction === 'controlRod' || this.selectedAction === 'energyDrain') ? 1 : (this.selectedArsenalAtom || 1);
+        const actionForCheck = this.selectedAction;
+        const isNormalAfterFirst = this.engine.gameMode === 'normal' && currentPlayer && currentPlayer.hasPlayed;
 
         for (let r = 0; r < this.engine.rows; r++) {
             for (let c = 0; c < this.engine.cols; c++) {
                 const cell = boardMatrix[r][c];
-                const cellEl = this.cellElements[r][c];
-                const clusterEl = cellEl.querySelector('.atom-cluster');
-                const badgeEl = cellEl.querySelector('.cell-badge');
-                const slotEls = cellEl.querySelectorAll('.capacity-slot');
-                const shieldBadgeEl = cellEl.querySelector('.shield-badge');
-                const rodBadgeEl = cellEl.querySelector('.cell-control-rod-badge');
-                const citadelBadgeEl = cellEl.querySelector('.cell-citadel-badge');
-                const meltdownBadgeEl = cellEl.querySelector('.cell-meltdown-badge');
+                const ref = this.cellRefs[r][c];
+                const { cellEl, clusterEl, badgeEl, slotEls, shieldBadgeEl, rodBadgeEl, citadelBadgeEl, meltdownBadgeEl } = ref;
 
-                const atomsForCheck = (this.selectedAction === 'controlRod' || this.selectedAction === 'energyDrain') ? 1 : (this.selectedArsenalAtom || 1);
-                const actionForCheck = this.selectedAction; // null عند عدم تحديد أي بطاقة (لوضع تغذية الذرات الحليفة)
                 const canClick = !this.engine.isGameOver && this.engine.isValidMove(r, c, currentPlayerId, atomsForCheck, actionForCheck);
                 cellEl.classList.toggle('valid-move', canClick);
                 cellEl.classList.toggle('invalid-move', !canClick);
 
-                const isLockedNormalEmpty = this.engine.gameMode === 'normal' && currentPlayer && currentPlayer.hasPlayed && cell.owner === null;
+                const isLockedNormalEmpty = isNormalAfterFirst && cell.owner === null;
                 cellEl.classList.toggle('cell-locked-normal', isLockedNormalEmpty);
                 cellEl.classList.toggle('cell-owned-active', !this.engine.isGameOver && cell.owner === currentPlayerId);
 
@@ -1664,104 +1756,102 @@ class AtomicWarsUIController {
 
                 // شارة مهدئ المفاعل النووي (قضيب التحكم)
                 if (rodBadgeEl) {
-                    if (cell.hasControlRod) {
-                        rodBadgeEl.classList.remove('hidden');
-                    } else {
-                        rodBadgeEl.classList.add('hidden');
-                    }
+                    rodBadgeEl.classList.toggle('hidden', !cell.hasControlRod);
                 }
 
                 // شارة قلعة قلب المفاعل في طور الحصار (Siege Citadel)
                 if (citadelBadgeEl) {
-                    if (cell.isCitadel) {
-                        cellEl.classList.add('cell-citadel-core');
-                        citadelBadgeEl.classList.remove('hidden');
-                    } else {
-                        cellEl.classList.remove('cell-citadel-core');
-                        citadelBadgeEl.classList.add('hidden');
-                    }
+                    cellEl.classList.toggle('cell-citadel-core', !!cell.isCitadel);
+                    citadelBadgeEl.classList.toggle('hidden', !cell.isCitadel);
                 }
 
                 // شارة الانصهار الحراري في طور انصهار القلب (Meltdown Hazard)
                 if (meltdownBadgeEl) {
-                    const isHazard = this.hazardCell && this.hazardCell.r === r && this.hazardCell.c === c;
-                    if (isHazard && this.hazardCell.turnsLeft > 0) {
-                        cellEl.classList.add('cell-hazard-meltdown');
+                    const isHazard = this.hazardCell && this.hazardCell.r === r && this.hazardCell.c === c && this.hazardCell.turnsLeft > 0;
+                    cellEl.classList.toggle('cell-hazard-meltdown', !!isHazard);
+                    if (isHazard) {
                         meltdownBadgeEl.textContent = `🌋 ${this.hazardCell.turnsLeft}`;
                         meltdownBadgeEl.classList.remove('hidden');
                     } else {
-                        cellEl.classList.remove('cell-hazard-meltdown');
                         meltdownBadgeEl.classList.add('hidden');
                     }
                 }
 
-                cellEl.classList.remove('critical-ready', 'stable-cluster');
-                clusterEl.className = 'atom-cluster';
-                clusterEl.innerHTML = '';
+                const ownerPlayer = (cell.atoms > 0 && cell.owner !== null) ? this.engine.players[cell.owner] : null;
+                const ownerColor = ownerPlayer ? ownerPlayer.color : '';
+                const clusterKey = ownerPlayer
+                    ? `${cell.owner}:${cell.atoms}:${ownerColor}:${this.liteMode ? 1 : 0}`
+                    : 'empty';
 
-                slotEls.forEach((slot, idx) => {
-                    if (idx < cell.atoms) {
-                        slot.classList.add('filled');
-                        if (cell.owner !== null) {
-                            slot.style.setProperty('--atom-color', this.engine.players[cell.owner].color);
+                const isCritical = !!(ownerPlayer && cell.atoms >= cell.maxStableCapacity);
+                const isStableMulti = !!(ownerPlayer && !isCritical && cell.atoms > 1);
+                cellEl.classList.toggle('critical-ready', isCritical);
+                cellEl.classList.toggle('stable-cluster', isStableMulti);
+
+                // إعادة بناء ذرات الغرفة ومؤشرات السعة فقط عند تغير حالتها فعلياً
+                if (ref.lastClusterKey !== clusterKey) {
+                    ref.lastClusterKey = clusterKey;
+
+                    for (let idx = 0; idx < slotEls.length; idx++) {
+                        const slot = slotEls[idx];
+                        if (idx < cell.atoms) {
+                            slot.classList.add('filled');
+                            if (ownerColor) {
+                                slot.style.setProperty('--atom-color', ownerColor);
+                            }
+                        } else {
+                            slot.classList.remove('filled');
                         }
+                    }
+
+                    clusterEl.className = 'atom-cluster';
+                    clusterEl.innerHTML = '';
+
+                    if (ownerPlayer) {
+                        cellEl.style.borderColor = `${ownerPlayer.color}55`;
+                        cellEl.style.backgroundColor = `${ownerPlayer.color}15`;
+
+                        const visualCount = Math.min(cell.atoms, 4);
+                        const countClass = cell.atoms <= 3 ? `atom-count-${cell.atoms}` : 'atom-count-many';
+                        clusterEl.classList.add(countClass);
+
+                        const clusterFrag = document.createDocumentFragment();
+                        for (let i = 0; i < visualCount; i++) {
+                            const nucleus = document.createElement('div');
+                            nucleus.className = 'atomic-nucleus';
+                            nucleus.style.setProperty('--atom-color', ownerPlayer.color);
+                            nucleus.style.setProperty('--atom-dark', ownerPlayer.darkColor);
+                            clusterFrag.appendChild(nucleus);
+                        }
+
+                        // في الوضع الخفيف: لا ننشئ مدارات ثلاثية الأبعاد لتخفيف الحمل على GPU
+                        // وفي الوضع العادي: نكتفي بمدارين كحد أقصى لسلاسة أعلى على كل الأجهزة
+                        if (!this.liteMode) {
+                            const orbit = document.createElement('div');
+                            orbit.className = 'electron-orbit orbit-1';
+                            orbit.style.setProperty('--atom-color', ownerPlayer.color);
+                            clusterFrag.appendChild(orbit);
+
+                            if (cell.atoms >= 2) {
+                                const orbit2 = document.createElement('div');
+                                orbit2.className = 'electron-orbit orbit-2';
+                                orbit2.style.setProperty('--atom-color', ownerPlayer.color);
+                                clusterFrag.appendChild(orbit2);
+                            }
+                        }
+
+                        clusterEl.appendChild(clusterFrag);
                     } else {
-                        slot.classList.remove('filled');
+                        cellEl.style.borderColor = 'rgba(148, 163, 184, 0.16)';
+                        cellEl.style.backgroundColor = 'rgba(30, 41, 59, 0.85)';
                     }
-                });
+                }
 
-                if (cell.atoms > 0 && cell.owner !== null) {
-                    const ownerPlayer = this.engine.players[cell.owner];
-                    cellEl.style.borderColor = `${ownerPlayer.color}55`;
-                    cellEl.style.backgroundColor = `${ownerPlayer.color}15`;
-
-                    if (cell.atoms >= cell.maxStableCapacity) {
-                        cellEl.classList.add('critical-ready');
-                    } else if (cell.atoms > 1) {
-                        cellEl.classList.add('stable-cluster');
-                    }
-
-                    const visualCount = Math.min(cell.atoms, 4);
-                    const countClass = cell.atoms <= 3 ? `atom-count-${cell.atoms}` : 'atom-count-many';
-                    clusterEl.classList.add(countClass);
-
-                    for (let i = 0; i < visualCount; i++) {
-                        const nucleus = document.createElement('div');
-                        nucleus.className = 'atomic-nucleus';
-                        nucleus.style.setProperty('--atom-color', ownerPlayer.color);
-                        nucleus.style.setProperty('--atom-dark', ownerPlayer.darkColor);
-                        clusterEl.appendChild(nucleus);
-                    }
-
-                    const orbit = document.createElement('div');
-                    orbit.className = 'electron-orbit orbit-1';
-                    orbit.style.setProperty('--atom-color', ownerPlayer.color);
-                    clusterEl.appendChild(orbit);
-
-                    if (cell.atoms >= 2) {
-                        const orbit2 = document.createElement('div');
-                        orbit2.className = 'electron-orbit orbit-2';
-                        orbit2.style.setProperty('--atom-color', ownerPlayer.color);
-                        clusterEl.appendChild(orbit2);
-                    }
-
-                    if (cell.atoms >= 3) {
-                        const orbit3 = document.createElement('div');
-                        orbit3.className = 'electron-orbit orbit-3';
-                        orbit3.style.setProperty('--atom-color', ownerPlayer.color);
-                        clusterEl.appendChild(orbit3);
-                    }
-
-                    if (this.config.showNumbers) {
-                        badgeEl.textContent = cell.atoms;
-                        badgeEl.style.borderColor = ownerPlayer.color;
-                        badgeEl.classList.remove('hidden');
-                    } else {
-                        badgeEl.classList.add('hidden');
-                    }
+                if (ownerPlayer && this.config.showNumbers) {
+                    badgeEl.textContent = cell.atoms;
+                    badgeEl.style.borderColor = ownerPlayer.color;
+                    badgeEl.classList.remove('hidden');
                 } else {
-                    cellEl.style.borderColor = 'rgba(148, 163, 184, 0.16)';
-                    cellEl.style.backgroundColor = 'rgba(30, 41, 59, 0.85)';
                     badgeEl.classList.add('hidden');
                 }
             }
@@ -2133,6 +2223,7 @@ class AtomicWarsUIController {
         this.syncOptionHighlights();
         this.syncSoundIcons();
         this.syncHapticUI();
+        this.syncLiteModeUI();
         this.syncThemeOptions();
         const btnToggleNumbers = document.getElementById('btnToggleNumbers');
         if (btnToggleNumbers) {
@@ -2265,9 +2356,12 @@ class AtomicWarsUIController {
             this.showWelcomeToast(`⚠️ ${closeMsg}`);
             this.sound.playShieldDeflect();
 
-            if (this.inBattle) {
+            if (this.inBattle && this.isOnlineMatch) {
+                this.isOnlineMatch = false;
                 this.setWaveStatus(`⚠️ ${closeMsg}`, 'rose');
-                setTimeout(() => this.showWelcomeScreen(), 2200);
+                setTimeout(() => {
+                    if (this.inBattle) this.showWelcomeScreen();
+                }, 2200);
             }
         };
 
@@ -2311,17 +2405,29 @@ class AtomicWarsUIController {
         if (this.onlinePlayerNameInput) {
             this.onlinePlayerNameInput.value = this.getPersistentPlayerName();
         }
+        // إيقاف محاكاة الخلفية مؤقتاً أثناء عرض نافذة الردهة لتقليل استهلاك المعالج والبطارية
+        if (this.welcomeSim && !this.inBattle) {
+            this.welcomeSim.stop();
+        }
     }
 
-    closeOnlineLobby() {
-        // إذا كان المضيف قد أنشأ غرفة وخرج من النافذة، لا نترك الآخرين عالقين في الغرفة
-        if (this.network && this.network.isHost && this.network.roomCode && !this.inBattle) {
-            this.network.leaveRoom();
-            this.setOnlineStatus('تم إلغاء الاستضافة وإغلاق الغرفة.', 'info');
-        } else if (this.network && !this.network.isHost && this.network.roomCode && !this.inBattle) {
-            this.network.leaveRoom();
+    closeOnlineLobby(leaveIfWaiting = true) {
+        // إذا خرج اللاعب أو المضيف من نافذة الردهة يدوياً قبل بدء المعركة، نغلق الاتصال cleanly
+        // أما عند إغلاق النافذة تلقائياً لبدء المباراة (leaveIfWaiting === false أو بدء المعركة) فلا يُطرد أحد!
+        const matchStarted = this.inBattle || (this.network && this.network.isInGame);
+        if (leaveIfWaiting && this.network && this.network.roomCode && !matchStarted) {
+            if (this.network.isHost) {
+                this.network.leaveRoom();
+                this.setOnlineStatus('تم إلغاء الاستضافة وإغلاق الغرفة.', 'info');
+            } else {
+                this.network.leaveRoom();
+            }
         }
         this.toggleModal(this.onlineLobbyModal, false);
+
+        if (!this.inBattle && this.welcomeScreenEl && !this.welcomeScreenEl.classList.contains('hidden') && this.welcomeSim) {
+            this.welcomeSim.start();
+        }
     }
 
     setOnlineStatus(text, type = 'info') {
@@ -2331,8 +2437,9 @@ class AtomicWarsUIController {
     }
 
     switchOnlineTab(tab) {
+        const matchStarted = this.inBattle || (this.network && this.network.isInGame);
         if (tab === 'create') {
-            if (this.network && !this.network.isHost && this.network.roomCode && !this.inBattle) {
+            if (this.network && !this.network.isHost && this.network.roomCode && !matchStarted) {
                 this.network.leaveRoom();
             }
             if (this.tabBtnCreateRoom) this.tabBtnCreateRoom.classList.add('online-tab-btn--active');
@@ -2341,7 +2448,7 @@ class AtomicWarsUIController {
             if (this.tabContentJoinRoom) this.tabContentJoinRoom.classList.add('hidden');
         } else {
             // عند الانتقال لتبويب الانضمام: إذا كان المضيف قد أسس غرفة يتم إلغاؤها وإخراج من فيها فوراً
-            if (this.network && this.network.isHost && this.network.roomCode && !this.inBattle) {
+            if (this.network && this.network.isHost && this.network.roomCode && !matchStarted) {
                 this.network.leaveRoom();
             }
             if (this.tabBtnCreateRoom) this.tabBtnCreateRoom.classList.remove('online-tab-btn--active');
@@ -2541,15 +2648,24 @@ class AtomicWarsUIController {
     }
 
     startOnlineGame(config) {
+        // تفعيل حالة المعركة أولاً قبل إغلاق نافذة الردهة حتى لا يُعامل الإغلاق كمغادرة للغرفة
+        this.inBattle = true;
         this.isOnlineMatch = true;
         this.isSpectator = !!config.isSpectator;
         this.localPlayerId = config.localPlayerId;
         this.config.gameMode = config.mode;
         this.config.gridSize = config.gridSize || 7;
         this.config.playerCount = config.players.length;
+        this.remoteMoveQueue = [];
+        this.isProcessingRemoteMove = false;
 
-        // تهيئة اللاعبين والروبوتات بأسمائهم وألوانهم وخططهم
-        this.config.playersSetup = config.players.map((p, idx) => {
+        // مزامنة الطور الفرعي لوضع البطاقات بين المضيف والضيوف
+        if (config.mode === 'advanced' && typeof cardsModeInstance !== 'undefined' && cardsModeInstance) {
+            cardsModeInstance.setSubMode(config.subMode || 'standard');
+        }
+
+        // حفظ تشكيل اللاعبين الأونلاين دون إتلاف إعدادات اللعب المحلي
+        this.onlinePlayersSetup = config.players.map((p, idx) => {
             return {
                 name: p.name,
                 paletteIndex: idx,
@@ -2558,8 +2674,9 @@ class AtomicWarsUIController {
             };
         });
 
-        // إغلاق نافذة الردهة
-        this.closeOnlineLobby();
+        // إغلاق نافذة الردهة ونافذة النصر (في حال إعادة المباراة) دون إلغاء الاتصال أو طرد اللاعبين
+        this.toggleModal(this.victoryModal, false);
+        this.closeOnlineLobby(false);
 
         // إظهار أو إخفاء شارة المتفرج
         if (this.spectatorBanner) {
@@ -2576,7 +2693,6 @@ class AtomicWarsUIController {
         }
 
         // إطلاق اللعبة
-        this.inBattle = true;
         this.updateModeUI();
 
         if (this.welcomeSim) {
@@ -2719,6 +2835,15 @@ class AtomicWarsUIController {
                     this.setWaveStatus(`تم إنهاء دور [${name}] المنسحب، وانتقلت المعركة إلى القائد [${discResult.nextPlayer.name}]!`, 'sky');
                 }
             }
+        }
+
+        // إذا كان المنقطع هو المضيف نفسه لدى الضيف ولم تنتهِ المباراة بعد (مثلاً 3+ لاعبين)، إبلاغ الضيف بانتهاء جلسة الغرفة
+        if (player && player.isHost && this.network && !this.network.isHost && this.inBattle && (!this.engine || !this.engine.isGameOver)) {
+            this.isOnlineMatch = false;
+            this.setWaveStatus('⚠️ انقطع الاتصال بمضيف الغرفة؛ انتهت جلسة المعركة الجماعية.', 'rose');
+            setTimeout(() => {
+                if (this.inBattle) this.showWelcomeScreen();
+            }, 2600);
         }
     }
 
@@ -2936,13 +3061,30 @@ class AtomicWarsUIController {
     }
 
     /**
-     * إدارة تحديث زمن الاستجابة وجودة الاتصال (Ping)
+     * إدارة تحديث زمن الاستجابة وجودة الاتصال (Ping) بتحديث مباشر في المكان دون إعادة بناء لوحة النتائج
      */
     handlePingUpdate(pings) {
         this.currentPings = pings || {};
-        if (this.inBattle) {
+        if (!this.inBattle || !this.playersListEl) return;
+
+        const badges = this.playersListEl.querySelectorAll('[data-ping-player]');
+        if (!badges.length && this.engine) {
             this.renderScoreboard(this.engine.players);
+            return;
         }
+        badges.forEach(badge => {
+            const pId = parseInt(badge.dataset.pingPlayer, 10);
+            const ms = (this.currentPings[pId] !== undefined)
+                ? this.currentPings[pId]
+                : (this.network && this.network.isHost && pId === 0 ? 1 : 45);
+            const cls = this.getPingClass(ms);
+            badge.className = `ping-indicator ${cls}`;
+            badge.title = `زمن الاستجابة: ${ms}ms`;
+            const valEl = badge.querySelector('.ping-val');
+            if (valEl) {
+                valEl.textContent = `${ms}ms`;
+            }
+        });
     }
 
     getPingClass(ms) {
@@ -2958,7 +3100,73 @@ class AtomicWarsUIController {
             : (this.network && this.network.isHost && playerId === 0 ? 1 : 45);
 
         const cls = this.getPingClass(ms);
-        return `<span class="ping-indicator ${cls}" title="زمن الاستجابة: ${ms}ms"><span class="ping-dot"></span>${ms}ms</span>`;
+        return `<span class="ping-indicator ${cls}" data-ping-player="${playerId}" title="زمن الاستجابة: ${ms}ms"><span class="ping-dot"></span><span class="ping-val">${ms}ms</span></span>`;
+    }
+
+    /* ==========================================================================
+       إدارة الوضع الخفيف وتوفير الأداء (Lite / Low-End Device Performance Mode)
+       ========================================================================== */
+
+    detectInitialLiteMode() {
+        try {
+            const saved = localStorage.getItem('atomic_war_lite_mode');
+            if (saved === 'true') return true;
+            if (saved === 'false') return false;
+        } catch (e) {}
+
+        // تفعيل تلقائي ذكي للأجهزة ذات الموارد المحدودة أو تفضيل تقليل الحركة
+        try {
+            if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                return true;
+            }
+            if (typeof navigator !== 'undefined') {
+                if (navigator.deviceMemory && navigator.deviceMemory <= 3) return true;
+                if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) return true;
+            }
+        } catch (e) {}
+
+        return false;
+    }
+
+    applyLiteMode(enabled, persist = true) {
+        this.liteMode = !!enabled;
+        if (typeof document !== 'undefined' && document.body) {
+            document.body.classList.toggle('lite-mode', this.liteMode);
+        }
+        if (persist) {
+            try {
+                localStorage.setItem('atomic_war_lite_mode', this.liteMode ? 'true' : 'false');
+            } catch (e) {}
+        }
+        if (this.welcomeSim && typeof this.welcomeSim.setLiteMode === 'function') {
+            this.welcomeSim.setLiteMode(this.liteMode);
+        }
+        this.syncLiteModeUI();
+
+        // إعادة رسم المفاعل فوراً لإزالة/إعادة المدارات حسب الوضع المختار
+        if (this.inBattle && this.engine) {
+            this.renderBoardState(this.engine.board);
+        }
+    }
+
+    toggleLiteMode(state = null) {
+        const next = state !== null ? !!state : !this.liteMode;
+        this.applyLiteMode(next, true);
+        return this.liteMode;
+    }
+
+    syncLiteModeUI() {
+        const isLite = !!this.liteMode;
+        const iconCls = isLite ? 'fa-feather-pointed icon-emerald' : 'fa-feather-pointed icon-sky';
+        if (this.welcomeLiteIcon) this.welcomeLiteIcon.className = `fa-solid ${iconCls}`;
+        if (this.battleLiteIcon) this.battleLiteIcon.className = `fa-solid ${iconCls}`;
+        if (this.btnWelcomeLiteMode) this.btnWelcomeLiteMode.classList.toggle('action-btn--active', isLite);
+        if (this.btnBattleLiteMode) this.btnBattleLiteMode.classList.toggle('action-btn--active', isLite);
+        if (this.checkLiteModeSetting) this.checkLiteModeSetting.checked = isLite;
+        if (this.liteModeSettingLabel) {
+            this.liteModeSettingLabel.textContent = isLite ? 'مفعّل (أخف وأسرع)' : 'معطّل (رسوم كاملة)';
+            this.liteModeSettingLabel.style.color = isLite ? '#34d399' : '#94a3b8';
+        }
     }
 
     /* ==========================================================================

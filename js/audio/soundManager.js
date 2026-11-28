@@ -335,6 +335,20 @@ class NuclearSoundManager {
         osc.start(now);
         osc.stop(now + 0.14);
     }
+
+    /**
+     * صوت خفيف لتأكيد وضع عنصر أو إرسال تعبير سريع
+     */
+    playCellPlace() {
+        this.playPlaceAtom(false);
+    }
+
+    /**
+     * صوت تفعيل التوجيه التكتيكي أو تبديل الطور
+     */
+    playShieldDeploy() {
+        this.playControlRodDeploy();
+    }
 }
 
 if (typeof window !== 'undefined') {
