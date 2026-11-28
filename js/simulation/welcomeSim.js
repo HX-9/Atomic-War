@@ -11,8 +11,11 @@ class WelcomeBackgroundSimulation {
         this.canvas = null;
         this.ctx = null;
         this.isRunning = false;
+        this.liteMode = false;
         this.stepInterval = null;
         this.animFrameId = null;
+        this.lastDrawTime = 0;
+        this.frameIntervalMs = 42; // ~24 FPS سلس جداً لخلفية ترحيبية ويقلل استهلاك المعالج والبطارية بأكثر من 60%
 
         this.rows = 7;
         this.cols = 7;
@@ -24,8 +27,12 @@ class WelcomeBackgroundSimulation {
         this.flyingParticles = [];
 
         this.handleResize = this.resize.bind(this);
+        this.handleVisibilityChange = this.onVisibilityChange.bind(this);
         if (typeof window !== 'undefined') {
-            window.addEventListener('resize', this.handleResize);
+            window.addEventListener('resize', this.handleResize, { passive: true });
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', this.handleVisibilityChange);
         }
         this.init();
     }
@@ -34,7 +41,7 @@ class WelcomeBackgroundSimulation {
         if (typeof document === 'undefined') return;
         this.canvas = document.getElementById(this.canvasId);
         if (!this.canvas) return;
-        this.ctx = this.canvas.getContext('2d');
+        this.ctx = this.canvas.getContext('2d', { alpha: true, desynchronized: true }) || this.canvas.getContext('2d');
         this.resize();
         this.initBoard();
     }
@@ -45,8 +52,71 @@ class WelcomeBackgroundSimulation {
             this.canvas = document.getElementById(this.canvasId);
         }
         if (!this.canvas) return;
-        this.canvas.width = window.innerWidth;
-        this.canvas.height = window.innerHeight;
+        // تقليل الدقة الداخلية للكانفاس الخلفي لتقليل حمل الرسم على كرت الشاشة (يُعرض خلف طبقة التعتيم)
+        const maxDim = 640;
+        const w = Math.max(240, window.innerWidth || 640);
+        const h = Math.max(240, window.innerHeight || 480);
+        const scale = Math.min(0.6, maxDim / Math.max(w, h));
+        this.canvas.width = Math.max(180, Math.round(w * scale));
+        this.canvas.height = Math.max(180, Math.round(h * scale));
+        if (this.liteMode && this.board.length > 0) {
+            this.draw(Date.now());
+        }
+    }
+
+    setLiteMode(enabled) {
+        this.liteMode = !!enabled;
+        if (this.liteMode) {
+            // في الوضع الخفيف: إيقاف حلقة الرسم المستمرة والاكتفاء بلقطة ثابتة خفيفة (0% استهلاك معالج)
+            this.stopTimers();
+            if (this.canvas && this.ctx) {
+                if (this.board.length === 0) this.initBoard();
+                if (this.turnCount === 0) {
+                    for (let i = 0; i < 8; i++) this.step();
+                    this.flyingParticles = [];
+                }
+                this.draw(Date.now());
+            }
+        } else if (this.isRunning) {
+            this.startTimers();
+        }
+    }
+
+    onVisibilityChange() {
+        if (typeof document === 'undefined') return;
+        if (document.hidden) {
+            this.stopTimers();
+        } else if (this.isRunning && !this.liteMode) {
+            this.startTimers();
+        }
+    }
+
+    stopTimers() {
+        if (this.stepInterval) {
+            clearInterval(this.stepInterval);
+            this.stepInterval = null;
+        }
+        if (this.animFrameId) {
+            cancelAnimationFrame(this.animFrameId);
+            this.animFrameId = null;
+        }
+    }
+
+    startTimers() {
+        if (this.liteMode || (typeof document !== 'undefined' && document.hidden)) return;
+        this.stopTimers();
+        this.stepInterval = setInterval(() => this.step(), 440);
+        this.lastDrawTime = 0;
+
+        const renderLoop = (now) => {
+            if (!this.isRunning || this.liteMode) return;
+            if (!this.lastDrawTime || (now - this.lastDrawTime) >= this.frameIntervalMs) {
+                this.lastDrawTime = now;
+                this.draw(now);
+            }
+            this.animFrameId = requestAnimationFrame(renderLoop);
+        };
+        this.animFrameId = requestAnimationFrame(renderLoop);
     }
 
     initBoard() {
@@ -84,27 +154,21 @@ class WelcomeBackgroundSimulation {
         this.resize();
         if (this.board.length === 0) this.initBoard();
 
-        if (this.stepInterval) clearInterval(this.stepInterval);
-        this.stepInterval = setInterval(() => this.step(), 360);
+        if (this.liteMode) {
+            if (this.turnCount === 0) {
+                for (let i = 0; i < 8; i++) this.step();
+                this.flyingParticles = [];
+            }
+            this.draw(Date.now());
+            return;
+        }
 
-        const renderLoop = () => {
-            if (!this.isRunning) return;
-            this.draw();
-            this.animFrameId = requestAnimationFrame(renderLoop);
-        };
-        this.animFrameId = requestAnimationFrame(renderLoop);
+        this.startTimers();
     }
 
     stop() {
         this.isRunning = false;
-        if (this.stepInterval) {
-            clearInterval(this.stepInterval);
-            this.stepInterval = null;
-        }
-        if (this.animFrameId) {
-            cancelAnimationFrame(this.animFrameId);
-            this.animFrameId = null;
-        }
+        this.stopTimers();
     }
 
     /**
@@ -273,46 +337,58 @@ class WelcomeBackgroundSimulation {
         } while (!this.bots[this.currentBot].alive && attempts <= total);
     }
 
-    draw() {
+    draw(now = Date.now()) {
         if (!this.ctx || !this.canvas) return;
         const ctx = this.ctx;
-        ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+        const w = this.canvas.width;
+        const h = this.canvas.height;
+        ctx.clearRect(0, 0, w, h);
 
-        const padding = 60;
-        const size = Math.min(this.canvas.width - padding, this.canvas.height - padding) * 0.95;
+        const padding = Math.min(w, h) * 0.08;
+        const size = Math.min(w - padding, h - padding) * 0.95;
         const cellSize = size / this.cols;
-        const startX = (this.canvas.width - size) / 2;
-        const startY = (this.canvas.height - size) / 2;
+        const startX = (w - size) / 2;
+        const startY = (h - size) / 2;
+        const angleTime = now * 0.002;
+        const radius = cellSize * 0.12;
+        const haloRadius = radius * 1.9;
+        const padCell = Math.max(1.5, cellSize * 0.05);
+        const boxSize = cellSize - padCell * 2;
+        const cornerR = Math.max(3, cellSize * 0.12);
+
+        ctx.lineWidth = 1.2;
 
         for (let r = 0; r < this.rows; r++) {
+            const y = startY + r * cellSize;
             for (let c = 0; c < this.cols; c++) {
                 const cell = this.board[r][c];
                 const x = startX + c * cellSize;
-                const y = startY + r * cellSize;
 
                 ctx.strokeStyle = cell.owner !== null ? this.bots[cell.owner].color + '70' : 'rgba(51, 65, 85, 0.45)';
-                ctx.lineWidth = 1.5;
                 ctx.fillStyle = cell.owner !== null ? this.bots[cell.owner].color + '1a' : 'rgba(15, 23, 42, 0.45)';
 
                 ctx.beginPath();
                 if (ctx.roundRect) {
-                    ctx.roundRect(x + 3, y + 3, cellSize - 6, cellSize - 6, 8);
+                    ctx.roundRect(x + padCell, y + padCell, boxSize, boxSize, cornerR);
                 } else {
-                    ctx.rect(x + 3, y + 3, cellSize - 6, cellSize - 6);
+                    ctx.rect(x + padCell, y + padCell, boxSize, boxSize);
                 }
                 ctx.fill();
                 ctx.stroke();
 
                 if (cell.atoms > 0 && cell.owner !== null) {
                     const bot = this.bots[cell.owner];
-                    const cx = x + cellSize / 2;
-                    const cy = y + cellSize / 2;
+                    const cx = x + cellSize * 0.5;
+                    const cy = y + cellSize * 0.5;
                     const count = Math.min(cell.atoms, 4);
-                    const radius = cellSize * 0.12;
 
-                    ctx.shadowColor = bot.color;
-                    ctx.shadowBlur = 12;
+                    // هالة إشعاعية خفيفة بدون shadowBlur البطيء في Canvas 2D
                     ctx.fillStyle = bot.color;
+                    ctx.globalAlpha = 0.2;
+                    ctx.beginPath();
+                    ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.globalAlpha = 1;
 
                     if (count === 1) {
                         ctx.beginPath();
@@ -320,46 +396,51 @@ class WelcomeBackgroundSimulation {
                         ctx.fill();
                     } else if (count === 2) {
                         const offset = radius * 1.15;
-                        ctx.beginPath(); ctx.arc(cx - offset, cy, radius, 0, Math.PI * 2); ctx.fill();
-                        ctx.beginPath(); ctx.arc(cx + offset, cy, radius, 0, Math.PI * 2); ctx.fill();
+                        ctx.beginPath();
+                        ctx.arc(cx - offset, cy, radius, 0, Math.PI * 2);
+                        ctx.arc(cx + offset, cy, radius, 0, Math.PI * 2);
+                        ctx.fill();
                     } else {
                         const step = (Math.PI * 2) / count;
                         const dist = radius * 1.35;
+                        ctx.beginPath();
                         for (let i = 0; i < count; i++) {
-                            const px = cx + Math.cos(step * i + Date.now() * 0.002) * dist;
-                            const py = cy + Math.sin(step * i + Date.now() * 0.002) * dist;
-                            ctx.beginPath();
+                            const px = cx + Math.cos(step * i + angleTime) * dist;
+                            const py = cy + Math.sin(step * i + angleTime) * dist;
+                            ctx.moveTo(px + radius, py);
                             ctx.arc(px, py, radius, 0, Math.PI * 2);
-                            ctx.fill();
                         }
+                        ctx.fill();
                     }
-                    ctx.shadowBlur = 0;
                 }
             }
         }
 
+        const pRadius = cellSize * 0.1;
         for (let i = this.flyingParticles.length - 1; i >= 0; i--) {
             const p = this.flyingParticles[i];
-            p.progress += 0.085;
+            p.progress += 0.14;
             if (p.progress >= 1) {
                 this.flyingParticles.splice(i, 1);
                 continue;
             }
-            const x1 = startX + p.fromC * cellSize + cellSize / 2;
-            const y1 = startY + p.fromR * cellSize + cellSize / 2;
-            const x2 = startX + p.toC * cellSize + cellSize / 2;
-            const y2 = startY + p.toR * cellSize + cellSize / 2;
+            const x1 = startX + p.fromC * cellSize + cellSize * 0.5;
+            const y1 = startY + p.fromR * cellSize + cellSize * 0.5;
+            const x2 = startX + p.toC * cellSize + cellSize * 0.5;
+            const y2 = startY + p.toR * cellSize + cellSize * 0.5;
 
             const curX = x1 + (x2 - x1) * p.progress;
             const curY = y1 + (y2 - y1) * p.progress;
 
             ctx.fillStyle = p.color;
-            ctx.shadowColor = p.color;
-            ctx.shadowBlur = 10;
+            ctx.globalAlpha = 0.28;
             ctx.beginPath();
-            ctx.arc(curX, curY, cellSize * 0.1, 0, Math.PI * 2);
+            ctx.arc(curX, curY, pRadius * 1.8, 0, Math.PI * 2);
             ctx.fill();
-            ctx.shadowBlur = 0;
+            ctx.globalAlpha = 1;
+            ctx.beginPath();
+            ctx.arc(curX, curY, pRadius, 0, Math.PI * 2);
+            ctx.fill();
         }
     }
 }

@@ -13,8 +13,10 @@ class AtomicPeerNetwork {
         this.isHost = false;
         this.roomCode = null;
         this.localPlayerId = null;
+        this.localClientUid = null;
         this.localPlayerName = 'القائد الذري';
         this.gameMode = 'normal';
+        this.subMode = 'standard';
         this.gridSize = 7;
         this.maxPlayers = 4;
         this.players = [];
@@ -23,6 +25,9 @@ class AtomicPeerNetwork {
         this.hostConn = null;        // للضيف: الاتصال بالمضيف
         this.clientConns = [];       // للمضيف: قائمة اتصالات الضيوف والمتفرجين
         this.isInGame = false;
+        this._leaving = false;
+        this._intentionalLeave = false;
+        this._hostDisconnectReported = false;
 
         // قياس زمن الاستجابة (Ping / Latency)
         this.playerPings = {};       // معرف اللاعب أو المتفرج -> زمن الاستجابة بالمللي ثانية
@@ -63,30 +68,80 @@ class AtomicPeerNetwork {
     }
 
     /**
+     * إرسال حزمة بيانات بأمان عبر قناة WebRTC دون تعطل في حال إغلاق القناة
+     */
+    safeSend(conn, data) {
+        if (!conn || !conn.open) return false;
+        try {
+            conn.send(data);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    /**
+     * إعادة فهرسة معرفات اللاعبين وربط اتصالات الضيوف بدقة (مع مراعاة وجود الروبوتات)
+     */
+    reindexLobbyPlayers() {
+        const nextPings = {};
+        this.players.forEach((p, idx) => {
+            const oldId = p.id;
+            p.id = idx;
+            p.paletteIndex = idx;
+            if (p.isHost || p.isAI) {
+                nextPings[idx] = 1;
+            } else if (this.playerPings && this.playerPings[oldId] !== undefined) {
+                nextPings[idx] = this.playerPings[oldId];
+            }
+        });
+        this.playerPings = nextPings;
+
+        for (const c of this.clientConns) {
+            if (!c || c.isSpectator) continue;
+            const matched = this.players.find(p => !p.isAI && !p.isHost && p.clientUid && p.clientUid === c.clientUid);
+            if (matched) {
+                c.playerId = matched.id;
+            }
+        }
+    }
+
+    /**
      * تأسيس غرفة جديدة كمضيف (Host) - سعة المفاعل 4 افتراضياً
      */
-    createRoom(hostName, gameMode = 'normal', maxPlayers = 4, gridSize = 7) {
+    createRoom(hostName, gameMode = 'normal', maxPlayers = 4, gridSize = 7, subMode = 'standard') {
+        if (typeof Peer === 'undefined') {
+            this.emitError('مكتبة الاتصال الأونلاين لا تزال قيد التحميل أو لا يوجد اتصال بالإنترنت، حاول مجدداً بعد لحظة.');
+            return;
+        }
         this.cleanup();
         this.isHost = true;
         this.isSpectator = false;
         this.localPlayerId = 0;
+        this.localClientUid = 'host';
         this.localPlayerName = hostName || 'قائد اليورانيوم';
         this.gameMode = gameMode;
+        this.subMode = subMode || 'standard';
         this.maxPlayers = 4; // 4 افتراضياً دائماً
         this.gridSize = parseInt(gridSize, 10) || 7;
         this.roomCode = AtomicPeerNetwork.generateRoomCode();
         this.clientConns = [];
         this.spectators = [];
         this.isInGame = false;
+        this._leaving = false;
+        this._intentionalLeave = false;
+        this._hostDisconnectReported = false;
         this.playerPings = { 0: 1 }; // المضيف سرعته <1ms
 
         this.players = [
             {
                 id: 0,
+                clientUid: 'host',
                 name: this.localPlayerName,
                 isHost: true,
                 isAI: false,
                 connected: true,
+                alive: true,
                 paletteIndex: 0
             }
         ];
@@ -132,7 +187,7 @@ class AtomicPeerNetwork {
         this.peer.on('error', (err) => {
             if (err.type === 'unavailable-id') {
                 // في حال مصادفة معرف مكرر نادر، إعادة المحاولة بكود آخر
-                this.createRoom(hostName, gameMode, maxPlayers, gridSize);
+                this.createRoom(hostName, gameMode, maxPlayers, gridSize, subMode);
             } else {
                 this.emitError('خطأ في شبكة الاتصال: ' + (err.message || err.type));
             }
@@ -145,6 +200,11 @@ class AtomicPeerNetwork {
     handleIncomingClientConnection(conn) {
         conn.serialization = 'json';
         conn.lastSeen = Date.now();
+        conn._disconnected = false;
+
+        conn.on('open', () => {
+            conn.lastSeen = Date.now();
+        });
 
         conn.on('data', (data) => {
             conn.lastSeen = Date.now();
@@ -183,11 +243,13 @@ class AtomicPeerNetwork {
                     };
                     this.spectators.push(specData);
 
-                    conn.send({
+                    this.safeSend(conn, {
                         type: 'WELCOME',
                         isSpectator: true,
                         playerId: -1,
+                        clientUid: conn.spectatorId,
                         gameMode: this.gameMode,
+                        subMode: this.subMode,
                         maxPlayers: this.maxPlayers,
                         gridSize: this.gridSize,
                         roomCode: this.roomCode,
@@ -196,9 +258,10 @@ class AtomicPeerNetwork {
                     });
 
                     if (this.isInGame) {
-                        conn.send({
+                        this.safeSend(conn, {
                             type: 'START_GAME',
                             gameMode: this.gameMode,
+                            subMode: this.subMode,
                             gridSize: this.gridSize,
                             players: this.players
                         });
@@ -210,38 +273,44 @@ class AtomicPeerNetwork {
 
                 // انضمام كلاعب مقاتل
                 if (this.isInGame) {
-                    conn.send({ type: 'REJECT', reason: 'المعركة قد بدأت بالفعل! يمكنك الانضمام كمتفرج للمشاهدة.' });
-                    setTimeout(() => conn.close(), 600);
+                    this.safeSend(conn, { type: 'REJECT', reason: 'المعركة قد بدأت بالفعل! يمكنك الانضمام كمتفرج للمشاهدة.' });
+                    setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
                     return;
                 }
 
                 if (this.players.length >= this.maxPlayers) {
-                    conn.send({ type: 'REJECT', reason: 'اكتملت المقاعد القتالية! يمكنك الانضمام كمتفرج للمشاهدة.' });
-                    setTimeout(() => conn.close(), 600);
+                    this.safeSend(conn, { type: 'REJECT', reason: 'اكتملت المقاعد القتالية! يمكنك الانضمام كمتفرج للمشاهدة.' });
+                    setTimeout(() => { try { conn.close(); } catch (e) {} }, 600);
                     return;
                 }
 
                 const assignedId = this.players.length;
+                const clientUid = `u_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
                 conn.playerId = assignedId;
+                conn.clientUid = clientUid;
                 conn.isSpectator = false;
                 this.clientConns.push(conn);
 
                 const newPlayer = {
                     id: assignedId,
+                    clientUid: clientUid,
                     name: (data.name && data.name.trim()) ? data.name.trim() : `القائد الذري ${assignedId + 1}`,
                     isHost: false,
                     isAI: false,
                     connected: true,
+                    alive: true,
                     paletteIndex: assignedId
                 };
                 this.players.push(newPlayer);
 
                 // إرسال حزمة الترحيب والتهيئة للضيف الجديد
-                conn.send({
+                this.safeSend(conn, {
                     type: 'WELCOME',
                     isSpectator: false,
                     playerId: assignedId,
+                    clientUid: clientUid,
                     gameMode: this.gameMode,
+                    subMode: this.subMode,
                     maxPlayers: this.maxPlayers,
                     gridSize: this.gridSize,
                     roomCode: this.roomCode,
@@ -295,7 +364,7 @@ class AtomicPeerNetwork {
 
             case 'PING': {
                 // الرد الفوري بحزمة PONG لقياس زمن الاستجابة
-                conn.send({
+                this.safeSend(conn, {
                     type: 'PONG',
                     clientTime: data.clientTime,
                     serverTime: Date.now()
@@ -338,6 +407,9 @@ class AtomicPeerNetwork {
      * معالجة انقطاع اتصال أحد الضيوف أو المتفرجين
      */
     handleClientDisconnect(conn, reason = 'close') {
+        if (!conn || conn._disconnected) return;
+        conn._disconnected = true;
+
         if (conn.isSpectator) {
             this.spectators = this.spectators.filter(s => s.id !== conn.spectatorId);
             this.clientConns = this.clientConns.filter(c => c !== conn);
@@ -345,7 +417,9 @@ class AtomicPeerNetwork {
             return;
         }
 
-        const pIndex = this.players.findIndex(p => p.id === conn.playerId);
+        const pIndex = this.players.findIndex(p =>
+            (conn.clientUid && p.clientUid === conn.clientUid) || p.id === conn.playerId
+        );
         let leftPlayer = null;
         if (pIndex !== -1) {
             leftPlayer = this.players[pIndex];
@@ -355,20 +429,14 @@ class AtomicPeerNetwork {
                 leftPlayer.connected = false;
                 leftPlayer.alive = false;
             }
-            delete this.playerPings[conn.playerId];
+            delete this.playerPings[leftPlayer.id];
         }
 
         this.clientConns = this.clientConns.filter(c => c !== conn);
 
         if (!this.isInGame) {
-            // إعادة تعيين معرّفات اللاعبين في الردهة لتبسيط الدور
-            this.players.forEach((p, idx) => {
-                p.id = idx;
-                p.paletteIndex = idx;
-            });
-            this.clientConns.filter(c => !c.isSpectator).forEach((c, idx) => {
-                c.playerId = idx + 1;
-            });
+            // إعادة تعيين معرّفات اللاعبين وربط قنوات الضيوف بدقة (دون كسر فتحات الروبوتات)
+            this.reindexLobbyPlayers();
             this.broadcastLobbyUpdate();
         } else if (leftPlayer && this.onPlayerLeft) {
             this.onPlayerLeft(leftPlayer);
@@ -385,12 +453,20 @@ class AtomicPeerNetwork {
      * الانضمام إلى غرفة كضيف لاعب أو كمتفرج
      */
     joinRoom(roomCode, playerName, asSpectator = false) {
+        if (typeof Peer === 'undefined') {
+            this.emitError('مكتبة الاتصال الأونلاين لا تزال قيد التحميل أو لا يوجد اتصال بالإنترنت، حاول مجدداً بعد لحظة.');
+            return;
+        }
         this.cleanup();
         this.isHost = false;
         this.isSpectator = !!asSpectator;
         this.roomCode = roomCode.trim().toUpperCase();
         this.localPlayerName = playerName || (this.isSpectator ? 'مراقب المفاعل' : 'القائد الضيف');
+        this.localClientUid = null;
         this.isInGame = false;
+        this._leaving = false;
+        this._intentionalLeave = false;
+        this._hostDisconnectReported = false;
         this.playerPings = {};
 
         const targetPeerId = AtomicPeerNetwork.formatPeerId(this.roomCode);
@@ -428,8 +504,9 @@ class AtomicPeerNetwork {
             this.hostLastSeen = Date.now();
 
             conn.on('open', () => {
+                this.hostLastSeen = Date.now();
                 this.emitStatus('تم الاقتران، جاري إرسال تصريح الدخول...', 'info');
-                conn.send({
+                this.safeSend(conn, {
                     type: 'HELLO',
                     name: this.localPlayerName,
                     isSpectator: this.isSpectator
@@ -443,9 +520,17 @@ class AtomicPeerNetwork {
             });
 
             conn.on('close', () => {
+                if (this.hostConn !== conn || this._intentionalLeave || this._hostDisconnectReported) return;
+                this._hostDisconnectReported = true;
+                this.stopPingLoop();
                 this.emitStatus('انقطع الاتصال بالمضيف أو تم إغلاق الغرفة.', 'amber');
                 if (this.onPlayerLeft) {
-                    this.onPlayerLeft({ name: 'مضيف الغرفة' });
+                    const hostPlayer = this.players && this.players[0];
+                    this.onPlayerLeft({
+                        id: 0,
+                        name: (hostPlayer && hostPlayer.name) ? hostPlayer.name : 'مضيف الغرفة',
+                        isHost: true
+                    });
                 }
             });
 
@@ -469,7 +554,9 @@ class AtomicPeerNetwork {
             case 'WELCOME': {
                 this.isSpectator = !!data.isSpectator;
                 this.localPlayerId = data.playerId;
+                this.localClientUid = data.clientUid || null;
                 this.gameMode = data.gameMode;
+                this.subMode = data.subMode || 'standard';
                 this.maxPlayers = data.maxPlayers;
                 this.gridSize = data.gridSize;
                 this.players = data.players;
@@ -485,6 +572,7 @@ class AtomicPeerNetwork {
             }
 
             case 'REJECT': {
+                this._intentionalLeave = true;
                 this.emitError(data.reason || 'تم رفض الاتصال بهذه الغرفة.');
                 this.cleanup();
                 break;
@@ -493,9 +581,16 @@ class AtomicPeerNetwork {
             case 'LOBBY_UPDATE': {
                 this.players = data.players;
                 this.gameMode = data.gameMode;
+                this.subMode = data.subMode || this.subMode || 'standard';
                 this.maxPlayers = data.maxPlayers;
                 this.gridSize = data.gridSize;
                 this.spectators = data.spectators || this.spectators;
+                if (!this.isSpectator && this.localClientUid && Array.isArray(this.players)) {
+                    const me = this.players.find(p => p.clientUid === this.localClientUid);
+                    if (me) {
+                        this.localPlayerId = me.id;
+                    }
+                }
                 if (this.onLobbyUpdate) {
                     this.onLobbyUpdate(this.getLobbyState());
                 }
@@ -504,12 +599,21 @@ class AtomicPeerNetwork {
 
             case 'START_GAME': {
                 this.isInGame = true;
+                this.hostLastSeen = Date.now();
                 this.gameMode = data.gameMode;
+                this.subMode = data.subMode || this.subMode || 'standard';
                 this.gridSize = data.gridSize;
                 this.players = data.players;
+                if (!this.isSpectator && this.localClientUid && Array.isArray(this.players)) {
+                    const me = this.players.find(p => p.clientUid === this.localClientUid);
+                    if (me) {
+                        this.localPlayerId = me.id;
+                    }
+                }
                 if (this.onGameStart) {
                     this.onGameStart({
                         mode: this.gameMode,
+                        subMode: this.subMode,
                         gridSize: this.gridSize,
                         players: this.players,
                         localPlayerId: this.localPlayerId,
@@ -547,13 +651,11 @@ class AtomicPeerNetwork {
                 this.playerPings[myId] = latency;
 
                 // إرسال تقرير بالـ ping للمضيف لتوزيعه
-                if (this.hostConn && this.hostConn.open) {
-                    this.hostConn.send({
-                        type: 'REPORT_PING',
-                        playerId: myId,
-                        ping: latency
-                    });
-                }
+                this.safeSend(this.hostConn, {
+                    type: 'REPORT_PING',
+                    playerId: myId,
+                    ping: latency
+                });
 
                 if (this.onPingUpdate) {
                     this.onPingUpdate(this.playerPings);
@@ -578,6 +680,7 @@ class AtomicPeerNetwork {
 
             case 'ROOM_CLOSED': {
                 const closeReason = data.reason || 'قام المضيف بإلغاء الاستضافة وإغلاق الغرفة.';
+                this._intentionalLeave = true;
                 this.emitStatus(closeReason, 'rose');
                 this.cleanup();
                 if (this.onRoomClosed) {
@@ -593,15 +696,30 @@ class AtomicPeerNetwork {
      */
     startGame() {
         if (!this.isHost) return;
+
+        // تصفية أي لاعبين منقطعين من مباراة سابقة وإعادة فهرسة المعرفات قبل الإطلاق
+        this.players = this.players.filter(p => p.connected !== false);
+        this.players.forEach(p => {
+            p.connected = true;
+            p.alive = true;
+        });
+        this.reindexLobbyPlayers();
+
         if (this.players.length < 2) {
             this.emitError('يجب انضمام لاعب آخر على الأقل لبدء المعركة الجماعية!');
             return;
         }
 
+        const now = Date.now();
+        this.clientConns.forEach(c => {
+            if (c) c.lastSeen = now;
+        });
+
         this.isInGame = true;
         const config = {
             type: 'START_GAME',
             gameMode: this.gameMode,
+            subMode: this.subMode,
             gridSize: this.gridSize,
             players: this.players
         };
@@ -611,6 +729,7 @@ class AtomicPeerNetwork {
         if (this.onGameStart) {
             this.onGameStart({
                 mode: this.gameMode,
+                subMode: this.subMode,
                 gridSize: this.gridSize,
                 players: this.players,
                 localPlayerId: this.localPlayerId,
@@ -638,8 +757,7 @@ class AtomicPeerNetwork {
             if (this.onEmoteReceived) {
                 this.onEmoteReceived(emoteData);
             }
-        } else if (this.hostConn && this.hostConn.open) {
-            this.hostConn.send(emoteData);
+        } else if (this.safeSend(this.hostConn, emoteData)) {
             // إظهار التعبير محلياً فوراً
             if (this.onEmoteReceived) {
                 this.onEmoteReceived(emoteData);
@@ -667,8 +785,7 @@ class AtomicPeerNetwork {
             if (this.onChatReceived) {
                 this.onChatReceived(chatData);
             }
-        } else if (this.hostConn && this.hostConn.open) {
-            this.hostConn.send(chatData);
+        } else if (this.safeSend(this.hostConn, chatData)) {
             if (this.onChatReceived) {
                 this.onChatReceived(chatData);
             }
@@ -693,10 +810,10 @@ class AtomicPeerNetwork {
                     this.onPingUpdate(this.playerPings);
                 }
 
-                // فحص نبضات القلب واكتشاف انقطاع اتصال أي ضيف (Heartbeat Watchdog)
+                // فحص نبضات القلب واكتشاف انقطاع اتصال أي ضيف (مهلة مرنة للأجهزة الضعيفة والهواتف)
                 const deadConns = [];
                 for (const conn of this.clientConns) {
-                    if (conn.lastSeen && (now - conn.lastSeen > 9500)) {
+                    if (conn && !conn._disconnected && conn.lastSeen && (now - conn.lastSeen > 25000)) {
                         deadConns.push(conn);
                     }
                 }
@@ -706,20 +823,27 @@ class AtomicPeerNetwork {
                 }
             } else if (this.hostConn && this.hostConn.open) {
                 // الضيف أو المتفرج يرسل نبضة ping للمضيف
-                this.hostConn.send({
+                this.safeSend(this.hostConn, {
                     type: 'PING',
                     clientTime: now
                 });
 
-                // فحص انقطاع اتصال المضيف
-                if (this.isInGame && this.hostLastSeen && (now - this.hostLastSeen > 10500)) {
+                // فحص انقطاع اتصال المضيف (مرة واحدة فقط دون تكرار مزعج)
+                if (this.isInGame && !this._hostDisconnectReported && this.hostLastSeen && (now - this.hostLastSeen > 26000)) {
+                    this._hostDisconnectReported = true;
+                    this.stopPingLoop();
                     this.emitStatus('انقطع الاتصال بمضيف الغرفة (فقدان إشارة المفاعل)!', 'amber');
                     if (this.onPlayerLeft) {
-                        this.onPlayerLeft({ name: 'مضيف الغرفة (انقطاع الاتصال)', isHost: true });
+                        const hostPlayer = this.players && this.players[0];
+                        this.onPlayerLeft({
+                            id: 0,
+                            name: (hostPlayer && hostPlayer.name) ? hostPlayer.name : 'مضيف الغرفة (انقطاع الاتصال)',
+                            isHost: true
+                        });
                     }
                 }
             }
-        }, 2800);
+        }, 3500);
     }
 
     /**
@@ -785,11 +909,8 @@ class AtomicPeerNetwork {
         this.players.splice(idx, 1);
         delete this.playerPings[botId];
 
-        // إعادة ترتيب المعرفات
-        this.players.forEach((p, i) => {
-            p.id = i;
-            p.paletteIndex = i;
-        });
+        // إعادة ترتيب المعرفات وربط الضيوف بدقة
+        this.reindexLobbyPlayers();
 
         this.broadcastLobbyUpdate();
         return true;
@@ -817,8 +938,8 @@ class AtomicPeerNetwork {
                 this.players[0].name = clean;
                 this.broadcastLobbyUpdate();
             }
-        } else if (this.hostConn && this.hostConn.open) {
-            this.hostConn.send({
+        } else {
+            this.safeSend(this.hostConn, {
                 type: 'UPDATE_NAME',
                 name: clean
             });
@@ -829,6 +950,10 @@ class AtomicPeerNetwork {
      * مغادرة الغرفة الحالية أو إلغاء الاستضافة
      */
     leaveRoom() {
+        if (this._leaving) return;
+        this._leaving = true;
+        this._intentionalLeave = true;
+
         if (this.isHost) {
             const reasonMsg = 'قام المضيف بإلغاء الاستضافة وإغلاق الغرفة.';
             this.broadcastToClients({ type: 'ROOM_CLOSED', reason: reasonMsg });
@@ -841,7 +966,7 @@ class AtomicPeerNetwork {
             }, 220);
             return;
         } else if (this.hostConn && this.hostConn.open) {
-            this.hostConn.send({ type: 'LEAVE' });
+            this.safeSend(this.hostConn, { type: 'LEAVE' });
             setTimeout(() => {
                 this.cleanup();
                 if (this.onLeaveRoom) {
@@ -874,8 +999,8 @@ class AtomicPeerNetwork {
 
         if (this.isHost) {
             this.broadcastToClients(moveData);
-        } else if (this.hostConn && this.hostConn.open) {
-            this.hostConn.send(moveData);
+        } else {
+            this.safeSend(this.hostConn, moveData);
         }
     }
 
@@ -887,6 +1012,7 @@ class AtomicPeerNetwork {
             type: 'LOBBY_UPDATE',
             players: this.players,
             gameMode: this.gameMode,
+            subMode: this.subMode,
             maxPlayers: this.maxPlayers,
             gridSize: this.gridSize,
             spectators: this.spectators
@@ -903,8 +1029,8 @@ class AtomicPeerNetwork {
     broadcastToClients(data, excludeConn = null) {
         if (!this.isHost) return;
         this.clientConns.forEach((conn) => {
-            if (conn && conn.open && conn !== excludeConn) {
-                conn.send(data);
+            if (conn && conn !== excludeConn) {
+                this.safeSend(conn, data);
             }
         });
     }
@@ -948,12 +1074,15 @@ class AtomicPeerNetwork {
     cleanup() {
         this.stopPingLoop();
         this.isInGame = false;
+        this._leaving = false;
+        this._hostDisconnectReported = false;
         if (this.hostConn) {
             try { this.hostConn.close(); } catch (e) {}
             this.hostConn = null;
         }
         if (this.clientConns && this.clientConns.length > 0) {
             this.clientConns.forEach(c => {
+                c._disconnected = true;
                 try { c.close(); } catch (e) {}
             });
             this.clientConns = [];
@@ -967,6 +1096,7 @@ class AtomicPeerNetwork {
         this.playerPings = {};
         this.roomCode = null;
         this.localPlayerId = null;
+        this.localClientUid = null;
         this.isSpectator = false;
     }
 }

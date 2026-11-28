@@ -24,15 +24,13 @@
     opacity: 0.95;
 }
 
-/* طبقة البلور (30% ضبابية وعتامة مع شبكة تكتيكية) */
+/* طبقة التعتيم والشبكة التكتيكية (بدون backdrop-filter ثقيل فوق الكانفاس المتحرك) */
 .welcome-blur-overlay {
     position: absolute;
     inset: 0;
     z-index: 2;
     pointer-events: none;
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    background: rgba(3, 7, 18, 0.70);
+    background: rgba(3, 7, 18, 0.74);
     background-image: 
         radial-gradient(rgba(16, 185, 129, 0.05) 1px, transparent 1px),
         linear-gradient(to right, rgba(255, 255, 255, 0.015) 1px, transparent 1px),
@@ -150,14 +148,13 @@
     text-align: right;
     padding: 1.3rem 1.35rem;
     border-radius: 1.25rem;
-    background: rgba(15, 23, 42, 0.82);
-    backdrop-filter: blur(16px);
+    background: rgba(15, 23, 42, 0.9);
     border: 1.5px solid rgba(148, 163, 184, 0.24);
     color: #f8fafc;
     font-family: inherit;
     cursor: pointer;
-    transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
-    box-shadow: 0 14px 32px -8px rgba(0, 0, 0, 0.65);
+    transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.22s ease, box-shadow 0.22s ease;
+    box-shadow: 0 12px 28px -8px rgba(0, 0, 0, 0.6);
     overflow: hidden;
     gap: 0.9rem;
 }
@@ -347,7 +344,6 @@
     font-size: 0.88rem;
     font-weight: 600;
     box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6), 0 0 15px rgba(244, 63, 94, 0.3);
-    backdrop-filter: blur(12px);
     pointer-events: none;
     transition: opacity 0.25s ease, transform 0.25s ease;
 }

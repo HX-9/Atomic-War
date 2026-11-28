@@ -418,6 +418,20 @@ class AtomicWarsEngine {
         let safetyCounter = 0;
         const MAX_WAVES = 400; // حماية ضد الحلقات اللانهائية
         const isDiagonal = !!(this.mode && typeof this.mode.hasDiagonalFission === 'function' && this.mode.hasDiagonalFission());
+        const orthoDirs = [
+            { dr: -1, dc: 0 },
+            { dr: 1,  dc: 0 },
+            { dr: 0,  dc: 1 },
+            { dr: 0,  dc: -1 }
+        ];
+        const activeDirs = isDiagonal
+            ? orthoDirs.concat([
+                { dr: -1, dc: -1 },
+                { dr: -1, dc: 1 },
+                { dr: 1,  dc: -1 },
+                { dr: 1,  dc: 1 }
+            ])
+            : orthoDirs;
 
         while (fissionQueue.length > 0 && safetyCounter < MAX_WAVES) {
             safetyCounter++;
@@ -426,7 +440,7 @@ class AtomicWarsEngine {
             const uniqueCoords = [];
             const seen = new Set();
             for (const item of fissionQueue) {
-                const key = `${item.row},${item.col}`;
+                const key = item.row * this.cols + item.col;
                 if (!seen.has(key) && this.board[item.row][item.col].atoms >= this.board[item.row][item.col].criticalMass) {
                     seen.add(key);
                     uniqueCoords.push(item);
@@ -451,23 +465,8 @@ class AtomicWarsEngine {
 
                 waveExplosions.push({ row, col, playerId });
 
-                const dirs = [
-                    { dr: -1, dc: 0 },
-                    { dr: 1,  dc: 0 },
-                    { dr: 0,  dc: 1 },
-                    { dr: 0,  dc: -1 }
-                ];
-
-                if (isDiagonal) {
-                    dirs.push(
-                        { dr: -1, dc: -1 },
-                        { dr: -1, dc: 1 },
-                        { dr: 1,  dc: -1 },
-                        { dr: 1,  dc: 1 }
-                    );
-                }
-
-                for (const d of dirs) {
+                for (let di = 0; di < activeDirs.length; di++) {
+                    const d = activeDirs[di];
                     const nr = row + d.dr;
                     const nc = col + d.dc;
                     const inBounds = (nr >= 0 && nr < this.rows && nc >= 0 && nc < this.cols);
@@ -542,7 +541,7 @@ class AtomicWarsEngine {
                 explosions: waveExplosions,
                 transfers: transfers,
                 boardSnapshot: this.cloneBoardState(),
-                playersSnapshot: JSON.parse(JSON.stringify(this.players)),
+                playersSnapshot: this.players.map(p => ({ ...p })),
                 gameOverTriggered: this.isGameOver
             });
 
